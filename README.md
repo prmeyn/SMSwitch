@@ -19,7 +19,9 @@
 
 For each phone number, SMSwitch builds a queue of providers from your configured priorities (`PriorityBasedOnCountryPhoneCode`, falling back to `FallBackPriority`), repeated `MaxRoundRobinAttempts` times. Each send works through the queue until a provider succeeds; verification is routed to the provider that sent the OTP. A verification session expires after `SessionTimeoutInSeconds` or `MaximumFailedAttemptsToVerify` failed attempts. Repeated sends inside the resend cooldown return the previous result instead of sending again.
 
-These rules hold across parallel requests and several servers: one live session per number, one request sending at a time (others wait for its result, up to `deliveryConfirmationTimeoutInSeconds`), and no more than `MaximumFailedAttemptsToVerify` guesses ever reaching the provider for a session. The limit and the cooldown are per session, not per number: once a session is used up, a new one starts with a fresh limit, so rate-limit sends per number and per caller in your app.
+These rules hold across parallel requests and several servers: one live session per number, one request sending at a time (others wait for its result, up to `deliveryConfirmationTimeoutInSeconds`), and no more than `MaximumFailedAttemptsToVerify` guesses ever reaching the provider for a session. The cooldown is per session: once a session is used up, a new one can start at once.
+
+What bounds that is `MaximumUnverifiedSessionsPerHour`: a number that has opened **5** sessions in an hour without verifying any gets no more until the oldest is an hour old, and `SendOTP` returns `IsSent = false`. Verified sessions don't count, and neither do ones whose code never went out. Anyone who can request codes for a number can use its allowance up, so still rate-limit callers in your app. Plain `SendSMS` is not limited.
 
 Provider priority is an ordered list, and repeats are meaningful: `[ "Twilio", "Plivo", "Twilio" ]` is a valid priority that tries Twilio, then Plivo, then Twilio again.
 
@@ -99,6 +101,7 @@ Add the following to your `appsettings.json` and adjust the values (keep real cr
 | `Controls:MaximumFailedAttemptsToVerify` | No | Failed verification attempts before a session expires (default 3). |
 | `Controls:SessionTimeoutInSeconds` | No | Lifetime of an OTP session (default 240). |
 | `Controls:MaxRoundRobinAttempts` | No | How many times the provider priority list is repeated in the retry queue (default 1). |
+| `Controls:MaximumUnverifiedSessionsPerHour` | No | OTP sessions one number may open in an hour without verifying any (default 5). `0` or less turns the limit off. |
 | `Controls:SessionRetentionDays` | No | Days a session is kept after it expires, before a TTL index removes it (default 30). `0` or less keeps them indefinitely. Also applies to `PlivoSession`. |
 | `AndroidAppHash` | No | Your Android app hash for SMS Retriever auto-read. |
 | `OtpLength` | No | OTP digit count (default 6). See the note below — this writes to your Twilio account. |
@@ -301,6 +304,9 @@ As a safety measure the `DevConsole` provider refuses to operate when the app ru
   Codes issued before a pepper takes effect stop validating.
 - `SendSMS` now honours `resendCooldownPeriodInSeconds` after a successful send, as documented.
   It used to send again at once. Pass `0` to send the same text again deliberately.
+
+- A phone number can now open at most 5 unverified OTP sessions an hour. Set
+  `Controls:MaximumUnverifiedSessionsPerHour` to change it, or to `0` for the old behaviour.
 
 ### Older versions
 

@@ -12,6 +12,12 @@ namespace SMSwitch.Common
 		/// </summary>
 		internal const int DefaultSessionRetentionDays = 30;
 
+		/// <summary>
+		/// With three guesses a session this allows fifteen guesses an hour at one number, and still
+		/// leaves someone who keeps mistyping several fresh codes.
+		/// </summary>
+		internal const int DefaultMaximumUnverifiedSessionsPerHour = 5;
+
 		public readonly SmsControls SmsControls;
 		public SMSwitchInitializer(IConfiguration configuration, ILogger<SMSwitchInitializer> logger)
 		{
@@ -22,6 +28,7 @@ namespace SMSwitch.Common
 				SessionTimeoutInSeconds = int.TryParse(smsControlsConfig["SessionTimeoutInSeconds"], out int sessionTimeoutInSeconds) ? sessionTimeoutInSeconds : 240,
 				MaxRoundRobinAttempts = byte.TryParse(smsControlsConfig["MaxRoundRobinAttempts"], out byte maxRoundRobinAttempts) ? maxRoundRobinAttempts : (byte)1,
 				SessionRetentionDays = getSessionRetentionDays(smsControlsConfig, logger),
+				MaximumUnverifiedSessionsPerHour = getMaximumUnverifiedSessionsPerHour(smsControlsConfig, logger),
 				PriorityBasedOnCountryPhoneCode = getPriorityBasedOnCountryPhoneCode(smsControlsConfig, logger),
 				FallBackPriority = getFallBackPriority(smsControlsConfig.GetRequiredSection("FallBackPriority").Get<string[]>() ?? [], logger)
 			};
@@ -52,6 +59,29 @@ namespace SMSwitch.Common
 			}
 
 			return sessionRetentionDays;
+		}
+
+		private static int getMaximumUnverifiedSessionsPerHour(IConfigurationSection smsControlsConfig, ILogger logger)
+		{
+			var configured = smsControlsConfig["MaximumUnverifiedSessionsPerHour"];
+
+			if (string.IsNullOrWhiteSpace(configured))
+			{
+				return DefaultMaximumUnverifiedSessionsPerHour;
+			}
+
+			if (!int.TryParse(configured, out var maximum))
+			{
+				logger.LogWarning("SMSwitchSettings:Controls:MaximumUnverifiedSessionsPerHour is not a number, falling back to {Default}.", DefaultMaximumUnverifiedSessionsPerHour);
+				return DefaultMaximumUnverifiedSessionsPerHour;
+			}
+
+			if (maximum <= 0)
+			{
+				logger.LogWarning("SMSwitchSettings:Controls:MaximumUnverifiedSessionsPerHour is {Maximum}, so nothing here limits how many codes can be requested, and guessed at, for one phone number.", maximum);
+			}
+
+			return maximum;
 		}
 
 		private static Dictionary<string, List<SmsProvider>> getPriorityBasedOnCountryPhoneCode(IConfigurationSection smsControlsConfig, ILogger logger)

@@ -72,6 +72,9 @@ These are all non-obvious and have caused real bugs:
   session collections). `LiveClaimKey` is under a sparse unique index and must be *absent*, never null,
   when not held. `SendClaim` is a lease that lapses if a server stops mid-send. The queue is saved
   before each provider call so a code can be verified while its send is still in progress.
+- **Sessions per number are limited too** (`SMSwitchDbService.IsUnderSessionLimit`), because the attempt
+  limit is per session and a new session means new guesses. It counts only sessions whose code went out
+  or was guessed at, so a provider outage locks nobody out.
 - **`_id` cannot be updated.** `SMSwitchSendSMSSession` has a surrogate `Guid` `_id` with the
   recipient-and-message hash in an indexed `DedupeKey` field, because keying the document by that
   hash made a repeated message permanently undeliverable.

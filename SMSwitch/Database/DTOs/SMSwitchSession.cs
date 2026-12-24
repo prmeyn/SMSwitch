@@ -14,6 +14,19 @@ namespace SMSwitch.Database.DTOs
 		public Queue<SmsProvider>? SmsProvidersQueue { get; set; }
 		public List<AttemptDetailsSendOTP> SentAttempts { get; init; } = [];
 		public List<DateTimeOffset> FailedVerificationAttemptsDateTimeOffset { get; set; } = [];
+
+		/// <summary>
+		/// The phone number, while this is its live session. A sparse unique index on it allows one live session at a time; it is
+		/// unset once the session is finished. Absent rather than null when not held, because a sparse
+		/// index does include nulls.
+		/// </summary>
+		[BsonIgnoreIfNull]
+		public string? LiveClaimKey { get; set; }
+
+		/// <summary>Present while a request is sending for this session.</summary>
+		[BsonIgnoreIfNull]
+		public SendClaim? SendClaim { get; set; }
+
 		internal bool HasNotExpired(byte maximumFailedAttemptsToVerify) =>
 			(SmsProvidersQueue?.Any() ?? true) && // if it has become empty from failed attempts then it has expired
 			FailedVerificationAttemptsDateTimeOffset.Count() < maximumFailedAttemptsToVerify &&

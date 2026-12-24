@@ -1,7 +1,7 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 18
-VisualStudioVersion = 18.6.11806.211 stable
+VisualStudioVersion = 18.6.11806.211
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SMSwitch", "SMSwitch\SMSwitch.csproj", "{8F6CD18F-59C7-46D3-BC85-83F95C4FF42B}"
 EndProject
@@ -17,6 +17,8 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TestAPIs", "TestAPIs\TestAPIs.csproj", "{1C890D03-12EA-47BB-9A5B-0946EEF99A7F}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SMSwitch.Tests", "SMSwitch.Tests\SMSwitch.Tests.csproj", "{A0DC3882-2D10-4DE5-8072-768AB679F033}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SMSwitch.IntegrationTests", "SMSwitch.IntegrationTests\SMSwitch.IntegrationTests.csproj", "{B2DAC62D-D652-43A9-AFBA-9C47B6497653}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -64,6 +66,18 @@ Global
 		{A0DC3882-2D10-4DE5-8072-768AB679F033}.Release|x64.Build.0 = Release|Any CPU
 		{A0DC3882-2D10-4DE5-8072-768AB679F033}.Release|x86.ActiveCfg = Release|Any CPU
 		{A0DC3882-2D10-4DE5-8072-768AB679F033}.Release|x86.Build.0 = Release|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Debug|x64.Build.0 = Debug|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Debug|x86.Build.0 = Debug|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Release|x64.ActiveCfg = Release|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Release|x64.Build.0 = Release|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Release|x86.ActiveCfg = Release|Any CPU
+		{B2DAC62D-D652-43A9-AFBA-9C47B6497653}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

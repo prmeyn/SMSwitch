@@ -1,4 +1,6 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
+using MongoDbTokenManager;
+using MongoDbTokenManager.Database;
 using SMSwitch.Common;
 using SMSwitch.Services.Plivo.Database;
 
@@ -84,6 +86,42 @@ namespace SMSwitch.Tests
 
 			// CountryDbService, SMSwitchDbService and now PlivoDbService.
 			Assert.Equal(3, services.Count(descriptor => descriptor.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)));
+		}
+
+		/// <summary>
+		/// The host's token registration carries its pepper and expiry. A second one from here won by
+		/// being last, and silently dropped both.
+		/// </summary>
+		[Theory]
+		[InlineData(true)]
+		[InlineData(false)]
+		public void The_hosts_own_token_registration_wins_in_either_order(bool hostFirst)
+		{
+			var services = new ServiceCollection();
+			if (hostFirst)
+			{
+				services.AddMongoDbTokenServices(hashPepper: "pepper");
+			}
+			services.AddSMSwitchServices();
+			var hosts = services.Last(descriptor => descriptor.ServiceType == typeof(MongoDbTokenService));
+			if (!hostFirst)
+			{
+				services.AddMongoDbTokenServices(hashPepper: "pepper");
+				Assert.NotSame(hosts, services.Last(descriptor => descriptor.ServiceType == typeof(MongoDbTokenService)));
+				return;
+			}
+
+			Assert.Single(services, descriptor => descriptor.ServiceType == typeof(MongoDbTokenService));
+			Assert.Single(services, descriptor => descriptor.ServiceType == typeof(AbstractTokenService));
+		}
+
+		[Fact]
+		public void The_token_service_is_registered_when_the_host_did_not()
+		{
+			var services = new ServiceCollection();
+			services.AddSMSwitchServices();
+
+			Assert.Single(services, descriptor => descriptor.ServiceType == typeof(MongoDbTokenService));
 		}
 	}
 }

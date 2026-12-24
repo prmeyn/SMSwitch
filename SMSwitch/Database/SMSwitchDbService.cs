@@ -14,6 +14,8 @@ namespace SMSwitch.Database
 	{
 		private IMongoCollection<SMSwitchSession> _smSwitchSessionCollection;
 		private IMongoCollection<SMSwitchSendSMSSession> _smSwitchSendSmsSessionCollection;
+		private readonly LiveSessions<SMSwitchSession> _liveSessions;
+		private readonly LiveSessions<SMSwitchSendSMSSession> _liveSendSmsSessions;
 		private readonly SMSwitchInitializer _smSwitchInitializer;
 
 		/// <summary>
@@ -46,7 +48,19 @@ namespace SMSwitch.Database
 
 			_smSwitchSendSmsSessionCollection = mongoService.Database.GetCollection<SMSwitchSendSMSSession>(nameof(SMSwitchSendSMSSession), new MongoCollectionSettings() { ReadConcern = ReadConcern.Majority, WriteConcern = WriteConcern.WMajority });
 
+			_liveSessions = new(
+				_smSwitchSessionCollection,
+				failuresField: nameof(SMSwitchSession.FailedVerificationAttemptsDateTimeOffset),
+				completedField: nameof(SMSwitchSession.SuccessfullyVerifiedTimestampUTC),
+				MaximumFailedAttempts);
+			_liveSendSmsSessions = new(
+				_smSwitchSendSmsSessionCollection,
+				failuresField: nameof(SMSwitchSendSMSSession.FailedAttemptsDateTimeOffset),
+				completedField: nameof(SMSwitchSendSMSSession.SuccessfullySentTimestampUTC),
+				MaximumFailedAttempts);
 		}
+
+		private byte MaximumFailedAttempts => _smSwitchInitializer.SmsControls.MaximumFailedAttemptsToVerify;
 
 		/// <summary>
 		/// Creates the indexes the queries in this service rely on. This used to be started from
@@ -62,6 +76,9 @@ namespace SMSwitch.Database
 			// that it is no longer the _id.
 			var sendSmsIndexKeys = Builders<SMSwitchSendSMSSession>.IndexKeys.Ascending(x => x.DedupeKey);
 			await _smSwitchSendSmsSessionCollection.Indexes.CreateOneAsync(new CreateIndexModel<SMSwitchSendSMSSession>(sendSmsIndexKeys), cancellationToken: cancellationToken);
+
+			await _liveSessions.EnsureIndexAsync(cancellationToken);
+			await _liveSendSmsSessions.EnsureIndexAsync(cancellationToken);
 
 			// The driver stores a DateTimeOffset as a { DateTime, Ticks, Offset } document, and a
 			// TTL index needs a real BSON date, so these go on the DateTime sub-field rather than
@@ -85,71 +102,85 @@ namespace SMSwitch.Database
 
 		private FilterDefinition<SMSwitchSession> Filter(MobileNumber mobileWithCountryCode) => Builders<SMSwitchSession>.Filter.Eq(t => t.CountryPhoneCodeAndPhoneNumber, mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
 		private FilterDefinition<SMSwitchSession> Filter(string sessionId) => Builders<SMSwitchSession>.Filter.Eq(t => t.SessionId, sessionId);
-		private FilterDefinition<SMSwitchSendSMSSession> FilterSendSMSSession(string sessionId) => Builders<SMSwitchSendSMSSession>.Filter.Eq(t => t.SessionId, sessionId);
 		private FilterDefinition<SMSwitchSendSMSSession> FilterSendSMSSessionByDedupeKey(string dedupeKey) => Builders<SMSwitchSendSMSSession>.Filter.Eq(t => t.DedupeKey, dedupeKey);
-		internal async Task<SMSwitchSession> GetOrCreateAndGetLatestSession(MobileNumber mobileWithCountryCode, CancellationToken cancellationToken = default)
+
+		internal Task<SMSwitchSession> GetOrCreateAndGetLatestSession(MobileNumber mobileWithCountryCode, CancellationToken cancellationToken = default)
 		{
-			var latestSession = await GetLatestSession(mobileWithCountryCode, cancellationToken);
-			if (latestSession != null)
+			var key = mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber;
+			return _liveSessions.GetOrCreateAsync(
+				key,
+				getLive: () => GetLatestSession(mobileWithCountryCode, cancellationToken),
+				create: () => new SMSwitchSession()
+				{
+					SessionId = Guid.NewGuid().ToString(),
+					LiveClaimKey = key,
+					CountryPhoneCodeAndPhoneNumber = key,
+					StartTimeUTC = DateTimeOffset.UtcNow,
+					ExpiryTimeUTC = DateTimeOffset.UtcNow.AddSeconds(_smSwitchInitializer.SmsControls.SessionTimeoutInSeconds)
+				},
+				cancellationToken);
+		}
+
+		internal Task<SMSwitchSession?> TryClaimSend(SMSwitchSession session, SendClaim claim, CancellationToken cancellationToken = default) =>
+			_liveSessions.TryClaimSendAsync(session.SessionId, claim, cancellationToken);
+
+		internal Task<SMSwitchSession?> WaitForSend(SMSwitchSession session, DateTime deadline, CancellationToken cancellationToken = default) =>
+			_liveSessions.WaitForSendAsync(session.SessionId, current => current.SendClaim, deadline, cancellationToken);
+
+		internal Task PrepareProviderCall(SMSwitchSession session, SendClaim claim, Queue<SmsProvider> queue, CancellationToken cancellationToken = default) =>
+			_liveSessions.PrepareProviderCallAsync(session.SessionId, claim, queue, cancellationToken);
+
+		internal Task FinishSend(SMSwitchSession session, SendClaim claim, Queue<SmsProvider>? queue, IReadOnlyCollection<AttemptDetailsSendOTP> attempts) =>
+			_liveSessions.FinishSendAsync(session.SessionId, claim, queue,
+				attempts.Count == 0 ? null : Builders<SMSwitchSession>.Update.PushEach(t => t.SentAttempts, attempts));
+
+		/// <summary>
+		/// Claims one verification attempt before the provider is asked, or returns null when there is
+		/// none left or the session is finished. Counting only after the provider had answered let every
+		/// guess already in flight past <c>MaximumFailedAttemptsToVerify</c>.
+		///
+		/// The attempt is entered as a failure straight away, so a guess whose outcome is never learned
+		/// still counts. <see cref="RecordSuccessfulVerification"/> takes it back out.
+		/// </summary>
+		internal async Task<(SMSwitchSession Session, DateTimeOffset ReservedAt)?> TryReserveVerificationAttempt(string sessionId, CancellationToken cancellationToken = default)
+		{
+			if (MaximumFailedAttempts == 0)
 			{
-				return latestSession;
+				return null;
 			}
-			latestSession = new SMSwitchSession()
-			{
-				SessionId = Guid.NewGuid().ToString(),
-				CountryPhoneCodeAndPhoneNumber = mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber,
-				StartTimeUTC = DateTimeOffset.UtcNow,
-				ExpiryTimeUTC = DateTimeOffset.UtcNow.AddSeconds(_smSwitchInitializer.SmsControls.SessionTimeoutInSeconds)
-			};
 
-			await _smSwitchSessionCollection.InsertOneAsync(latestSession, cancellationToken: cancellationToken);
+			var reservedAt = DateTimeOffset.UtcNow;
+			var session = await _smSwitchSessionCollection.FindOneAndUpdateAsync(
+				Unfinished(sessionId) & Builders<SMSwitchSession>.Filter.Not(
+					Builders<SMSwitchSession>.Filter.SizeGte(t => t.FailedVerificationAttemptsDateTimeOffset, MaximumFailedAttempts)),
+				Builders<SMSwitchSession>.Update.Push(t => t.FailedVerificationAttemptsDateTimeOffset, reservedAt),
+				new FindOneAndUpdateOptions<SMSwitchSession, SMSwitchSession?> { ReturnDocument = ReturnDocument.After },
+				cancellationToken);
 
-			return latestSession;
-		}
-
-		internal async Task UpdateSession(SMSwitchSession session, CancellationToken cancellationToken = default)
-		{
-			var options = new ReplaceOptions { IsUpsert = true };
-			await _smSwitchSessionCollection.ReplaceOneAsync(Filter(session.SessionId), session, options, cancellationToken);
+			return session is null ? null : (session, reservedAt);
 		}
 
 		/// <summary>
-		/// Records a failed verification attempt with a single server-side $push and returns the
-		/// session as it stands afterwards. Reading the session, appending to the list in memory
-		/// and replacing the whole document lost increments under concurrency, so parallel wrong
-		/// guesses could get past <c>MaximumFailedAttemptsToVerify</c>.
+		/// Marks the session verified, but only while it is still unverified and unexpired, so one of two
+		/// parallel correct guesses is accepted. The attempt limit is not tested again: this guess was
+		/// admitted when it was reserved.
 		/// </summary>
-		internal async Task<SMSwitchSession?> RecordFailedVerificationAttempt(string sessionId, CancellationToken cancellationToken = default)
+		internal async Task<SMSwitchSession?> RecordSuccessfulVerification(string sessionId, DateTimeOffset reservedAt, CancellationToken cancellationToken = default)
 		{
-			var update = Builders<SMSwitchSession>.Update.Push(t => t.FailedVerificationAttemptsDateTimeOffset, DateTimeOffset.UtcNow);
 			return await _smSwitchSessionCollection.FindOneAndUpdateAsync(
-				Filter(sessionId),
-				update,
-				new FindOneAndUpdateOptions<SMSwitchSession> { ReturnDocument = ReturnDocument.After },
+				Unfinished(sessionId),
+				Builders<SMSwitchSession>.Update
+					.Set(t => t.SuccessfullyVerifiedTimestampUTC, DateTimeOffset.UtcNow)
+					.Pull(t => t.FailedVerificationAttemptsDateTimeOffset, reservedAt)
+					.Unset(t => t.LiveClaimKey),
+				new FindOneAndUpdateOptions<SMSwitchSession, SMSwitchSession?> { ReturnDocument = ReturnDocument.After },
 				cancellationToken);
 		}
 
-		/// <summary>
-		/// Marks the session verified, but only while it is still unverified, unexpired and under
-		/// its failed-attempt limit. Returns null when those conditions no longer hold, so a
-		/// success that raced with the session being exhausted cannot revive it.
-		/// </summary>
-		internal async Task<SMSwitchSession?> RecordSuccessfulVerification(string sessionId, CancellationToken cancellationToken = default)
-		{
-			var filter = Filter(sessionId)
-				& Builders<SMSwitchSession>.Filter.Eq(t => t.SuccessfullyVerifiedTimestampUTC, null)
-				& Builders<SMSwitchSession>.Filter.Gt(t => t.ExpiryTimeUTC, DateTimeOffset.UtcNow)
-				& Builders<SMSwitchSession>.Filter.Not(
-					Builders<SMSwitchSession>.Filter.SizeGte(t => t.FailedVerificationAttemptsDateTimeOffset, _smSwitchInitializer.SmsControls.MaximumFailedAttemptsToVerify));
-
-			var update = Builders<SMSwitchSession>.Update.Set(t => t.SuccessfullyVerifiedTimestampUTC, DateTimeOffset.UtcNow);
-
-			return await _smSwitchSessionCollection.FindOneAndUpdateAsync(
-				filter,
-				update,
-				new FindOneAndUpdateOptions<SMSwitchSession> { ReturnDocument = ReturnDocument.After },
-				cancellationToken);
-		}
+		private FilterDefinition<SMSwitchSession> Unfinished(string sessionId) =>
+			Filter(sessionId)
+			& Builders<SMSwitchSession>.Filter.Eq(t => t.SuccessfullyVerifiedTimestampUTC, null)
+			& Builders<SMSwitchSession>.Filter.Gt(t => t.ExpiryTimeUTC, DateTimeOffset.UtcNow);
 
 		internal async Task<SMSwitchSession?> GetLatestSession(MobileNumber mobileWithCountryCode, CancellationToken cancellationToken = default)
 		{
@@ -168,31 +199,67 @@ namespace SMSwitch.Database
 			return candidateRecords.FirstOrDefault(r => r.HasNotExpired(_smSwitchInitializer.SmsControls.MaximumFailedAttemptsToVerify));
 		}
 
-		internal async Task<SMSwitchSendSMSSession> GetOrCreateAndGetLatestSendSMSSession(MobileNumber mobileWithCountryCode, string shortMessageServiceMessage, CancellationToken cancellationToken = default)
+		internal static string DedupeKeyFor(MobileNumber mobileWithCountryCode, string shortMessageServiceMessage) =>
+			CryptoUtils.ComputeSha512Hash($"{mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber}-{shortMessageServiceMessage}");
+
+		/// <summary>
+		/// Whether this message went out within the cooldown. Asked of finished sessions, because a
+		/// session is finished by the very send the cooldown is about.
+		/// </summary>
+		internal async Task<bool> WasRecentlySent(string dedupeKey, byte cooldownInSeconds, CancellationToken cancellationToken = default) =>
+			cooldownInSeconds > 0 && await _smSwitchSendSmsSessionCollection.Find(
+				FilterSendSMSSessionByDedupeKey(dedupeKey)
+				& Builders<SMSwitchSendSMSSession>.Filter.Gt(t => t.SuccessfullySentTimestampUTC, DateTimeOffset.UtcNow.AddSeconds(-cooldownInSeconds)))
+				.AnyAsync(cancellationToken);
+
+		internal Task<SMSwitchSendSMSSession> GetOrCreateAndGetLatestSendSMSSession(MobileNumber mobileWithCountryCode, string shortMessageServiceMessage, CancellationToken cancellationToken = default)
 		{
-			var dedupeKey = CryptoUtils.ComputeSha512Hash($"{mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber}-{shortMessageServiceMessage}");
-			var latestSession = await GetLatestSendSMSSession(dedupeKey, cancellationToken);
-			if (latestSession != null)
+			var dedupeKey = DedupeKeyFor(mobileWithCountryCode, shortMessageServiceMessage);
+
+			// Completed or expired sessions with the same dedupe key are left as they are, so re-sending
+			// the same text to the same number later starts a new session.
+			return _liveSendSmsSessions.GetOrCreateAsync(
+				dedupeKey,
+				getLive: () => GetLatestSendSMSSession(dedupeKey, cancellationToken),
+				create: () => new SMSwitchSendSMSSession()
+				{
+					SessionId = Guid.NewGuid().ToString(),
+					LiveClaimKey = dedupeKey,
+					DedupeKey = dedupeKey,
+					CountryPhoneCodeAndPhoneNumber = mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber,
+					ShortMessageServiceMessage = shortMessageServiceMessage,
+					StartTimeUTC = DateTimeOffset.UtcNow,
+					ExpiryTimeUTC = DateTimeOffset.UtcNow.AddSeconds(_smSwitchInitializer.SmsControls.SessionTimeoutInSeconds)
+				},
+				cancellationToken);
+		}
+
+		internal Task<SMSwitchSendSMSSession?> TryClaimSend(SMSwitchSendSMSSession session, SendClaim claim, CancellationToken cancellationToken = default) =>
+			_liveSendSmsSessions.TryClaimSendAsync(session.SessionId, claim, cancellationToken);
+
+		internal Task<SMSwitchSendSMSSession?> WaitForSend(SMSwitchSendSMSSession session, DateTime deadline, CancellationToken cancellationToken = default) =>
+			_liveSendSmsSessions.WaitForSendAsync(session.SessionId, current => current.SendClaim, deadline, cancellationToken);
+
+		internal Task PrepareProviderCall(SMSwitchSendSMSSession session, SendClaim claim, Queue<SmsProvider> queue, CancellationToken cancellationToken = default) =>
+			_liveSendSmsSessions.PrepareProviderCallAsync(session.SessionId, claim, queue, cancellationToken);
+
+		internal Task FinishSend(SMSwitchSendSMSSession session, SendClaim claim, Queue<SmsProvider>? queue, IReadOnlyCollection<AttemptDetailsSendSMS> attempts)
+		{
+			if (attempts.Count == 0)
 			{
-				return latestSession;
+				return _liveSendSmsSessions.FinishSendAsync(session.SessionId, claim, queue, outcome: null);
 			}
 
-			// Completed or expired sessions with the same dedupe key are simply left alone: the
-			// filter in GetLatestSendSMSSession already excludes them, so re-sending the same text
-			// to the same number just starts a new session.
-			latestSession = new SMSwitchSendSMSSession()
+			var outcome = Builders<SMSwitchSendSMSSession>.Update
+				.PushEach(t => t.SentAttempts, attempts)
+				.PushEach(t => t.FailedAttemptsDateTimeOffset, attempts.Where(attempt => !attempt.IsSent).Select(attempt => attempt.AttemptTimeInUTC));
+
+			if (attempts.FirstOrDefault(attempt => attempt.IsSent) is { } sent)
 			{
-				SessionId = Guid.NewGuid().ToString(),
-				DedupeKey = dedupeKey,
-				CountryPhoneCodeAndPhoneNumber = mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber,
-				ShortMessageServiceMessage = shortMessageServiceMessage,
-				StartTimeUTC = DateTimeOffset.UtcNow,
-				ExpiryTimeUTC = DateTimeOffset.UtcNow.AddSeconds(_smSwitchInitializer.SmsControls.SessionTimeoutInSeconds)
-			};
+				outcome = outcome.Set(t => t.SuccessfullySentTimestampUTC, sent.AttemptTimeInUTC).Unset(t => t.LiveClaimKey);
+			}
 
-			await _smSwitchSendSmsSessionCollection.InsertOneAsync(latestSession, cancellationToken: cancellationToken);
-
-			return latestSession;
+			return _liveSendSmsSessions.FinishSendAsync(session.SessionId, claim, queue, outcome);
 		}
 
 		private async Task<SMSwitchSendSMSSession?> GetLatestSendSMSSession(string dedupeKey, CancellationToken cancellationToken = default)
@@ -207,12 +274,6 @@ namespace SMSwitch.Database
 				.ToListAsync(cancellationToken);
 
 			return candidateRecords.FirstOrDefault(r => r.HasNotExpired(_smSwitchInitializer.SmsControls.MaximumFailedAttemptsToVerify));
-		}
-
-		internal async Task UpdateSendSMSSession(SMSwitchSendSMSSession session, CancellationToken cancellationToken = default)
-		{
-			var options = new ReplaceOptions { IsUpsert = true };
-			await _smSwitchSendSmsSessionCollection.ReplaceOneAsync(FilterSendSMSSession(session.SessionId), session, options, cancellationToken);
 		}
 	}
 }

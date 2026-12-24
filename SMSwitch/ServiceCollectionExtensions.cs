@@ -1,5 +1,6 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
 using MongoDbTokenManager;
+using MongoDbTokenManager.Database;
 using SMSwitch.Common;
 using SMSwitch.Countries;
 using SMSwitch.Countries.Database;
@@ -36,7 +37,12 @@ namespace SMSwitch
 			services.AddHostedService(sp => sp.GetRequiredService<PlivoDbService>());
 			services.AddScoped<PlivoService>();
 
-			services.AddMongoDbTokenServices();
+			// Only when the host has not. A second registration wins by being last, and this one carries
+			// no pepper and the default expiry, so it silently dropped the ones the host had set.
+			if (!services.Any(descriptor => descriptor.ServiceType == typeof(MongoDbTokenService)))
+			{
+				services.AddMongoDbTokenServices();
+			}
 			services.AddSingleton<DevConsoleInitializer>();
 			services.AddScoped<DevConsoleService>();
 

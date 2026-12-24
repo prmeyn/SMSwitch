@@ -14,6 +14,21 @@ jobs:
     permissions:
       contents: read
       id-token: write # required for NuGet Trusted Publishing (OIDC)
+    # SMSwitch.IntegrationTests defaults to mongodb://localhost:27017 and fails, rather than skips,
+    # without a server. SMSwitch.Tests needs none.
+    services:
+      mongodb:
+        # mongo:7, not 8: MongoDB 8.0+ refuses to start on Linux kernel 6.19+, which newer
+        # ubuntu-24.04 runner images ship (https://jira.mongodb.org/browse/SERVER-121912).
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+          --health-start-period 10s
     steps:
     - name: Checkout
       # Pinned to a commit SHA rather than a tag: a tag can be repointed, and this job holds an

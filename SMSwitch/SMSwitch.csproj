@@ -29,8 +29,8 @@
     <!-- The Microsoft.Extensions.* abstractions, Configuration.Binder included, ship in the
          Microsoft.AspNetCore.App shared framework referenced above. Referencing them as
          packages as well is redundant and raises NU1510. -->
-    <PackageReference Include="MongoDbService" Version="10.3.5" />
-    <PackageReference Include="MongoDbTokenManager" Version="10.3.9" />
+    <PackageReference Include="MongoDbService" Version="10.3.6" />
+    <PackageReference Include="MongoDbTokenManager" Version="10.3.10" />
     <PackageReference Include="Plivo" Version="5.54.0" />
     <PackageReference Include="SharpCompress" Version="0.50.12" />
     <PackageReference Include="Snappier" Version="1.3.3" />

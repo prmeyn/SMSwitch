@@ -19,6 +19,8 @@
 
 For each phone number, SMSwitch builds a queue of providers from your configured priorities (`PriorityBasedOnCountryPhoneCode`, falling back to `FallBackPriority`), repeated `MaxRoundRobinAttempts` times. Each send works through the queue until a provider succeeds; verification is routed to the provider that sent the OTP. A verification session expires after `SessionTimeoutInSeconds` or `MaximumFailedAttemptsToVerify` failed attempts. Repeated sends inside the resend cooldown return the previous result instead of sending again.
 
+These rules hold across parallel requests and several servers: one live session per number, one request sending at a time (others wait for its result, up to `deliveryConfirmationTimeoutInSeconds`), and no more than `MaximumFailedAttemptsToVerify` guesses ever reaching the provider for a session. The limit and the cooldown are per session, not per number: once a session is used up, a new one starts with a fresh limit, so rate-limit sends per number and per caller in your app.
+
 Provider priority is an ordered list, and repeats are meaningful: `[ "Twilio", "Plivo", "Twilio" ]` is a valid priority that tries Twilio, then Plivo, then Twilio again.
 
 Sessions are kept for `Controls:SessionRetentionDays` after they expire — **30 days** by default — and are then removed automatically by a MongoDB TTL index, so the audit trail stays available for recent activity without the collections growing without bound. The same setting governs the `PlivoSession` records. SMSwitch creates the indexes it needs at startup.
@@ -288,6 +290,19 @@ As a safety measure the `DevConsole` provider refuses to operate when the app ru
 > evidence that the message was delivered.
 
 ## Upgrading
+
+### From 10.5.9 or earlier
+
+- **Don't run this version alongside an older one on the same database.** Sessions gain two optional
+  fields, `LiveClaimKey` and `SendClaim`, which older versions cannot read. This version reads
+  sessions written by older ones.
+- `AddSMSwitchServices()` no longer replaces a token service you registered first, so the
+  `hashPepper` and `cleanupAfterExpiry` you pass to `AddMongoDbTokenServices(...)` now take effect.
+  Codes issued before a pepper takes effect stop validating.
+- `SendSMS` now honours `resendCooldownPeriodInSeconds` after a successful send, as documented.
+  It used to send again at once. Pass `0` to send the same text again deliberately.
+
+### Older versions
 
 This release contains breaking changes. Recompiling is required — the changed signatures are
 source-compatible for most callers, but not binary-compatible.

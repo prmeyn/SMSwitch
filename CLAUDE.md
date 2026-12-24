@@ -65,9 +65,13 @@ These are all non-obvious and have caused real bugs:
   renumbering or inserting reinterprets every session already in the database.
 - **Mutate server-side, never read-modify-write.** `FailedVerificationAttemptsDateTimeOffset` is a
   brute-force limiter; a read, mutate, replace cycle loses increments under concurrency and the real
-  ceiling becomes request concurrency rather than `MaximumFailedAttemptsToVerify`. Use `$push` and
-  filtered `FindOneAndUpdate` (see `SMSwitchDbService.RecordFailedVerificationAttempt` /
-  `RecordSuccessfulVerification`).
+  ceiling becomes request concurrency rather than `MaximumFailedAttemptsToVerify`. The attempt is
+  claimed *before* the provider is asked (`SMSwitchDbService.TryReserveVerificationAttempt`) and taken
+  back out by `RecordSuccessfulVerification`; counting afterwards let parallel guesses past the limit.
+- **One live session per key, one sender per session** (`Database/LiveSessions.cs`, shared by both
+  session collections). `LiveClaimKey` is under a sparse unique index and must be *absent*, never null,
+  when not held. `SendClaim` is a lease that lapses if a server stops mid-send. The queue is saved
+  before each provider call so a code can be verified while its send is still in progress.
 - **`_id` cannot be updated.** `SMSwitchSendSMSSession` has a surrogate `Guid` `_id` with the
   recipient-and-message hash in an indexed `DedupeKey` field, because keying the document by that
   hash made a repeated message permanently undeliverable.
@@ -120,6 +124,10 @@ plus the received query string — **the URL this app gave Plivo**, not one rebu
 request. That is deliberate: it survives a proxy rewriting scheme or host. It fails closed.
 
 ## Tests
+
+`SMSwitch.IntegrationTests` needs a MongoDB server (`localhost:27017`, or `MONGODB_CONNECTION_STRING`) and
+fails without one. It covers what only the server can decide: parallel sends and guesses, resends,
+and several servers starting at once. Each test uses its own database and drops it.
 
 `SMSwitch.Tests` (xUnit) runs without a MongoDB instance or provider credentials, and should stay
 that way. It covers pure logic: `MobileNumber` parsing, `HasNotExpired`, the configuration binder,

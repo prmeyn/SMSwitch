@@ -55,6 +55,21 @@ namespace SMSwitch
 		Task<bool> IServiceMobileNumbers.SendSMS(MobileNumber mobileWithCountryCode, string shortMessageServiceMessage, byte deliveryConfirmationTimeoutInSeconds, CancellationToken cancellationToken) =>
 			SendSMS(mobileWithCountryCode, shortMessageServiceMessage, deliveryConfirmationTimeoutInSeconds, deliveryConfirmationTimeoutInSeconds, cancellationToken);
 
+		private static SMSwitchResponseSendOTP? SentWithin(SMSwitchSession session, byte seconds) =>
+			session.SentAttempts.LastOrDefault() is { Response.IsSent: true } latest && latest.AttemptTimeInUTC.AddSeconds(seconds) > DateTimeOffset.UtcNow
+				? latest.Response
+				: null;
+
+		/// <summary>
+		/// A claim outlasts one provider call: the confirmation wait plus time for the API requests
+		/// around it. It is renewed for each provider tried.
+		/// </summary>
+		private static SendClaim NewSendClaim(byte deliveryConfirmationTimeoutInSeconds) =>
+			Renewed(new SendClaim(Guid.NewGuid().ToString(), default), deliveryConfirmationTimeoutInSeconds);
+
+		private static SendClaim Renewed(SendClaim claim, byte deliveryConfirmationTimeoutInSeconds) =>
+			claim with { ExpiresAtUTC = DateTime.UtcNow.AddSeconds(deliveryConfirmationTimeoutInSeconds + 120) };
+
 		/// <param name="resendCooldownPeriodInSeconds">
 		/// How long a repeated send returns the previous result instead of sending again.
 		/// </param>
@@ -88,38 +103,52 @@ namespace SMSwitch
 					};
 				}
 
-				if (session.SentAttempts.Any())
+				if (SentWithin(session, resendCooldownPeriodInSeconds) is { } alreadySent)
 				{
-					var latestSentAttempt = session.SentAttempts.Last();
-					if ((latestSentAttempt?.Response?.IsSent ?? false) && latestSentAttempt.AttemptTimeInUTC.AddSeconds(resendCooldownPeriodInSeconds) > DateTimeOffset.UtcNow)
+					_logger.LogInformation("OTP already sent to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, session.SessionId);
+					return alreadySent;
+				}
+
+				var claim = NewSendClaim(deliveryConfirmationTimeoutInSeconds);
+				var claimedSession = await _smSwitchDbService.TryClaimSend(session, claim, cancellationToken);
+				if (claimedSession is null)
+				{
+					// Someone else is sending for this number right now. Their result is this caller's too.
+					var finished = await _smSwitchDbService.WaitForSend(session, DateTime.UtcNow.AddSeconds(deliveryConfirmationTimeoutInSeconds), cancellationToken);
+					return finished?.SentAttempts.LastOrDefault()?.Response ?? new SMSwitchResponseSendOTP() { IsSent = false };
+				}
+
+				session = claimedSession;
+				Queue<SmsProvider>? smsProvidersQueue = null;
+				var attempts = new List<AttemptDetailsSendOTP>();
+				try
+				{
+					// Again, on the session as it was when claimed: another send may have finished in between.
+					if (SentWithin(session, resendCooldownPeriodInSeconds) is { } justSent)
 					{
-						_logger.LogInformation("OTP already sent to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode?.CountryPhoneCodeAndPhoneNumber, session?.SessionId);
-						return latestSentAttempt.Response;
+						return justSent;
 					}
+
+					smsProvidersQueue = ProviderFailover.BuildQueue(
+						_smSwitchInitializer.SmsControls,
+						mobileWithCountryCode.CountryPhoneCodeAsNumericString,
+						session.SmsProvidersQueue);
+
+					responseSendOTP = await ProviderFailover.TrySendThroughQueue(
+						smsProvidersQueue,
+						hasEarlierAttempts: session.SentAttempts.Any(),
+						send: async smsProvider =>
+						{
+							await _smSwitchDbService.PrepareProviderCall(session, Renewed(claim, deliveryConfirmationTimeoutInSeconds), smsProvidersQueue, cancellationToken);
+							return await ProviderFor(smsProvider).SendOTP(mobileWithCountryCode, preferredLanguageIsoCodeList, userAgent, deliveryConfirmationTimeoutInSeconds, cancellationToken);
+						},
+						succeeded: response => response.IsSent,
+						recordAttempt: (smsProvider, response) => attempts.Add(new AttemptDetailsSendOTP(DateTimeOffset.UtcNow, smsProvider, response)));
 				}
-
-				var smsProvidersQueue = ProviderFailover.BuildQueue(
-					_smSwitchInitializer.SmsControls,
-					mobileWithCountryCode.CountryPhoneCodeAsNumericString,
-					session.SmsProvidersQueue);
-
-				if (smsProvidersQueue.Count == 0)
+				finally
 				{
-					return new SMSwitchResponseSendOTP()
-					{
-						IsSent = false
-					};
+					await _smSwitchDbService.FinishSend(session, claim, smsProvidersQueue, attempts);
 				}
-
-				responseSendOTP = await ProviderFailover.TrySendThroughQueue(
-					smsProvidersQueue,
-					hasEarlierAttempts: session.SentAttempts.Any(),
-					send: smsProvider => ProviderFor(smsProvider).SendOTP(mobileWithCountryCode, preferredLanguageIsoCodeList, userAgent, deliveryConfirmationTimeoutInSeconds, cancellationToken),
-					succeeded: response => response.IsSent,
-					recordAttempt: (smsProvider, response) => session.SentAttempts.Add(new AttemptDetailsSendOTP(DateTimeOffset.UtcNow, smsProvider, response)));
-
-				session.SmsProvidersQueue = smsProvidersQueue;
-				await _smSwitchDbService.UpdateSession(session, cancellationToken);
 
 				if (responseSendOTP == null || !responseSendOTP.IsSent)
 				{
@@ -152,48 +181,56 @@ namespace SMSwitch
 
 			try
 			{
+				var dedupeKey = SMSwitchDbService.DedupeKeyFor(mobileWithCountryCode, shortMessageServiceMessage);
+				if (await _smSwitchDbService.WasRecentlySent(dedupeKey, resendCooldownPeriodInSeconds, cancellationToken))
+				{
+					_logger.LogInformation("Message already sent to {PhoneNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+					return true;
+				}
+
 				var session = await _smSwitchDbService.GetOrCreateAndGetLatestSendSMSSession(mobileWithCountryCode, shortMessageServiceMessage, cancellationToken);
-
-				if (session.SentAttempts.Any())
+				var claim = NewSendClaim(deliveryConfirmationTimeoutInSeconds);
+				var claimedSession = await _smSwitchDbService.TryClaimSend(session, claim, cancellationToken);
+				if (claimedSession is null)
 				{
-					var latestSentAttempt = session.SentAttempts.Last();
-					if ((latestSentAttempt?.IsSent ?? false) && latestSentAttempt.AttemptTimeInUTC.AddSeconds(resendCooldownPeriodInSeconds) > DateTimeOffset.UtcNow)
+					// Someone else is sending this message right now. Their result is this caller's too.
+					var finished = await _smSwitchDbService.WaitForSend(session, DateTime.UtcNow.AddSeconds(deliveryConfirmationTimeoutInSeconds), cancellationToken);
+					return finished?.SuccessfullySentTimestampUTC is not null;
+				}
+
+				session = claimedSession;
+				var isSent = false;
+				Queue<SmsProvider>? smsProvidersQueue = null;
+				var attempts = new List<AttemptDetailsSendSMS>();
+				try
+				{
+					// Again, now that this session is the live one: a send that finished since the first
+					// look has given the live session up, which is how this request came to open its own.
+					if (await _smSwitchDbService.WasRecentlySent(dedupeKey, resendCooldownPeriodInSeconds, cancellationToken))
 					{
-						_logger.LogInformation("Message already sent to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode?.CountryPhoneCodeAndPhoneNumber, session?.SessionId);
-						return latestSentAttempt.IsSent;
+						return true;
 					}
+
+					smsProvidersQueue = ProviderFailover.BuildQueue(
+						_smSwitchInitializer.SmsControls,
+						mobileWithCountryCode.CountryPhoneCodeAsNumericString,
+						session.SmsProvidersQueue);
+
+					isSent = await ProviderFailover.TrySendThroughQueue(
+						smsProvidersQueue,
+						hasEarlierAttempts: session.SentAttempts.Any(),
+						send: async smsProvider =>
+						{
+							await _smSwitchDbService.PrepareProviderCall(session, Renewed(claim, deliveryConfirmationTimeoutInSeconds), smsProvidersQueue, cancellationToken);
+							return await ProviderFor(smsProvider).SendSMS(mobileWithCountryCode, shortMessageServiceMessage, deliveryConfirmationTimeoutInSeconds, cancellationToken);
+						},
+						succeeded: sent => sent,
+						recordAttempt: (smsProvider, sent) => attempts.Add(new AttemptDetailsSendSMS(DateTimeOffset.UtcNow, smsProvider, sent)));
 				}
-
-				var smsProvidersQueue = ProviderFailover.BuildQueue(
-					_smSwitchInitializer.SmsControls,
-					mobileWithCountryCode.CountryPhoneCodeAsNumericString,
-					session.SmsProvidersQueue);
-
-				if (smsProvidersQueue.Count == 0)
+				finally
 				{
-					return false;
+					await _smSwitchDbService.FinishSend(session, claim, smsProvidersQueue, attempts);
 				}
-
-				var isSent = await ProviderFailover.TrySendThroughQueue(
-					smsProvidersQueue,
-					hasEarlierAttempts: session.SentAttempts.Any(),
-					send: smsProvider => ProviderFor(smsProvider).SendSMS(mobileWithCountryCode, shortMessageServiceMessage, deliveryConfirmationTimeoutInSeconds, cancellationToken),
-					succeeded: sent => sent,
-					recordAttempt: (smsProvider, sent) =>
-					{
-						session.SentAttempts.Add(new AttemptDetailsSendSMS(DateTimeOffset.UtcNow, smsProvider, sent));
-						if (sent)
-						{
-							session.SuccessfullySentTimestampUTC = DateTimeOffset.UtcNow;
-						}
-						else
-						{
-							session.FailedAttemptsDateTimeOffset.Add(DateTimeOffset.UtcNow);
-						}
-					});
-
-				session.SmsProvidersQueue = smsProvidersQueue;
-				await _smSwitchDbService.UpdateSendSMSSession(session, cancellationToken);
 
 				if (!isSent)
 				{
@@ -225,20 +262,35 @@ namespace SMSwitch
 			{
 				var session = await _smSwitchDbService.GetLatestSession(mobileWithCountryCode, cancellationToken);
 
-				if (session?.SmsProvidersQueue?.Any() ?? false)
+				if (session is null)
 				{
-					var mobileNumberVerified = await ProviderFor(session.SmsProvidersQueue.Peek())
+					_logger.LogInformation("Session not found: Unable to verify OTP for {PhoneNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+				}
+				else if (session.SmsProvidersQueue?.Any() ?? false)
+				{
+					// Claimed before the provider is asked, so guesses in flight together cannot all pass a
+					// limit that none of them has been counted against yet.
+					if (await _smSwitchDbService.TryReserveVerificationAttempt(session.SessionId, cancellationToken) is not var (reservedSession, reservedAt))
+					{
+						_logger.LogInformation("No verification attempt left for {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, session.SessionId);
+						return new SMSwitchResponseVerifyOTP()
+						{
+							Verified = false,
+							Expired = true
+						};
+					}
+
+					var mobileNumberVerified = await ProviderFor((reservedSession.SmsProvidersQueue ?? session.SmsProvidersQueue).Peek())
 						.VerifyOTP(mobileWithCountryCode, OTP, cancellationToken);
 
-					SMSwitchSession? updatedSession;
+					var updatedSession = reservedSession;
 					if (mobileNumberVerified.Verified)
 					{
-						updatedSession = await _smSwitchDbService.RecordSuccessfulVerification(session.SessionId, cancellationToken);
+						updatedSession = await _smSwitchDbService.RecordSuccessfulVerification(session.SessionId, reservedAt, cancellationToken);
 						if (updatedSession is null)
 						{
-							// The session was exhausted, expired or already verified by a concurrent
-							// request while this provider call was in flight, so this success cannot
-							// be honoured.
+							// The session expired or was verified by a concurrent request while this
+							// provider call was in flight, so this success cannot be honoured.
 							_logger.LogInformation("Verification succeeded too late to be accepted for {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, session.SessionId);
 							return new SMSwitchResponseVerifyOTP()
 							{
@@ -258,22 +310,9 @@ namespace SMSwitch
 								task => _logger.LogError(task.Exception, "Unable to record country feedback for {CountryIsoCode}", mobileWithCountryCode.CountryIsoCode),
 								TaskContinuationOptions.OnlyOnFaulted);
 					}
-					else
-					{
-						updatedSession = await _smSwitchDbService.RecordFailedVerificationAttempt(session.SessionId, cancellationToken);
-					}
 
-					mobileNumberVerified.Expired = !(updatedSession?.HasNotExpired(_smSwitchInitializer.SmsControls.MaximumFailedAttemptsToVerify) ?? false);
+					mobileNumberVerified.Expired = !updatedSession.HasNotExpired(_smSwitchInitializer.SmsControls.MaximumFailedAttemptsToVerify);
 					return mobileNumberVerified;
-				}
-
-				if (session is not null)
-				{
-					await _smSwitchDbService.RecordFailedVerificationAttempt(session.SessionId, cancellationToken);
-				}
-				else
-				{
-					_logger.LogInformation("Session not found: Unable to verify OTP for {PhoneNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
 				}
 			}
 			catch (Exception exception)

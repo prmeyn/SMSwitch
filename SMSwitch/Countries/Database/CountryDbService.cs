@@ -25,112 +25,54 @@ namespace SMSwitch.Countries.Database
 			_dataSource = BuildDataSource(countryInitializer);
 		}
 
-		private async Task LoadCollectionFromCodeBase()
+		/// <summary>
+		/// Brings every country in line with the package, in one bulk write that any number of servers
+		/// can run at once. Each update merges on the server and touches only what the package knows, so
+		/// lengths learned by <see cref="FeedbackAsync"/> stay. Reading first and inserting when empty
+		/// made servers starting together fail on each other's documents.
+		/// </summary>
+		private async Task LoadCollectionFromCodeBase(CancellationToken cancellationToken = default)
 		{
-			// Read the collection directly instead of going through GetAllCountriesFromDb: that
-			// method calls back into this one when the collection looks empty, and the previous
-			// gate on the *estimated* document count meant the pair could call each other until
-			// the stack ran out if the estimate disagreed with reality.
-			var allCountriesFromDb = await _countryPhoneCodeCollection.Find(FilterDefinition<CountryInfo>.Empty).ToListAsync();
-
-			if (allCountriesFromDb.Count == 0)
-			{
-				await _countryPhoneCodeCollection.InsertManyAsync(_dataSource);
-				return;
-			}
-
-			var localVersionsByCountryCode = _dataSource.ToDictionary(c => c.CountryCode);
-			var options = new ReplaceOptions { IsUpsert = true };
-
-			foreach (var countryInfoFromDb in allCountriesFromDb)
-			{
-				localVersionsByCountryCode.TryGetValue(countryInfoFromDb.CountryCode, out var localVersion);
-				if (NeedsAnUpdateInDb(countryInfoFromDb, localVersion, out CountryInfo? latestVersion))
+			var writes = _dataSource.Select(country => new UpdateOneModel<CountryInfo>(
+				Builders<CountryInfo>.Filter.Eq(e => e.CountryCode, country.CountryCode),
+				Builders<CountryInfo>.Update.Pipeline(new BsonDocument[]
 				{
-					var filter = Builders<CountryInfo>.Filter.Eq(e => e.CountryCode, countryInfoFromDb.CountryCode);
-					await _countryPhoneCodeCollection.ReplaceOneAsync(filter, latestVersion!, options);
-				}
-			}
+					new("$set", new BsonDocument
+					{
+						{ nameof(CountryInfo.CountryNames), Merged(nameof(CountryInfo.CountryNames), country.CountryNames) },
+						{ nameof(CountryInfo.CountryPhoneCode), Literal(country.CountryPhoneCode) },
+						{ nameof(CountryInfo.ValidLengthsAndFormat), Merged(nameof(CountryInfo.ValidLengthsAndFormat), country.ValidLengthsAndFormat) },
+						{ nameof(CountryInfo.IsSupported), country.IsSupported }
+					})
+				}))
+			{ IsUpsert = true }).ToList();
 
-			var countryCodesInDb = allCountriesFromDb.Select(c => c.CountryCode).ToHashSet();
-			var allCountriesFromLocalNotInDB = _dataSource.Where(c => !countryCodesInDb.Contains(c.CountryCode));
-			foreach (var countryFromLocalNotInDB in allCountriesFromLocalNotInDB)
+			var options = new BulkWriteOptions { IsOrdered = false };
+			try
 			{
-				var filter = Builders<CountryInfo>.Filter.Eq(e => e.CountryCode, countryFromLocalNotInDB.CountryCode);
-				await _countryPhoneCodeCollection.ReplaceOneAsync(filter, countryFromLocalNotInDB, options);
+				await _countryPhoneCodeCollection.BulkWriteAsync(writes, options, cancellationToken);
+			}
+			catch (MongoBulkWriteException<CountryInfo> exception) when (exception.WriteErrors.Count > 0 && exception.WriteErrors.All(error => error.Category == ServerErrorCategory.DuplicateKey))
+			{
+				// Two servers inserted the same country at the same instant. It exists now, so the same
+				// writes only update.
+				await _countryPhoneCodeCollection.BulkWriteAsync(writes, options, cancellationToken);
 			}
 		}
 
-		private static bool NeedsAnUpdateInDb(CountryInfo? countryInfoFromDb, CountryInfo? localVersion, out CountryInfo? mergedVersion)
-		{
-			// If localVersion is null, no update is needed
-			if (localVersion == null)
-			{
-				mergedVersion = countryInfoFromDb;
-				return false;
-			}
+		// Data, never an expression, whatever characters it contains.
+		private static BsonDocument Literal(BsonValue value) => new("$literal", value);
 
-			if (countryInfoFromDb == null)
-			{
-				mergedVersion = localVersion;
-				return true;
-			}
-
-			// Both non-null: start with the database version
-			mergedVersion = countryInfoFromDb;
-
-			// Check each property for differences
-			bool updateNeeded = false;
-
-
-			if (mergedVersion.CountryPhoneCode != localVersion.CountryPhoneCode)
-			{
-				mergedVersion.CountryPhoneCode = localVersion.CountryPhoneCode;
-				updateNeeded = true;
-			}
-
-			if (mergedVersion.IsSupported != localVersion.IsSupported)
-			{
-				mergedVersion.IsSupported = localVersion.IsSupported;
-				updateNeeded = true;
-			}
-
-			// For the dictionaries, we'll merge them
-			if (localVersion.CountryNames != null)
-			{
-				mergedVersion.CountryNames ??= [];
-				foreach (var pair in localVersion.CountryNames)
-				{
-					if (!mergedVersion.CountryNames.ContainsKey(pair.Key) || mergedVersion.CountryNames[pair.Key] != pair.Value)
-					{
-						mergedVersion.CountryNames[pair.Key] = pair.Value;
-						updateNeeded = true;
-					}
-				}
-			}
-
-			if (localVersion.ValidLengthsAndFormat != null)
-			{
-				mergedVersion.ValidLengthsAndFormat ??= [];
-				foreach (var pair in localVersion.ValidLengthsAndFormat)
-				{
-					if (!mergedVersion.ValidLengthsAndFormat.ContainsKey(pair.Key) || mergedVersion.ValidLengthsAndFormat[pair.Key] != pair.Value)
-					{
-						mergedVersion.ValidLengthsAndFormat[pair.Key] = pair.Value;
-						updateNeeded = true;
-					}
-				}
-			}
-
-			return updateNeeded;
-		}
-
+		private static BsonDocument Merged(string field, Dictionary<string, string>? local) =>
+			local is null
+				? new BsonDocument("$ifNull", new BsonArray { $"${field}", BsonNull.Value })
+				: new BsonDocument("$mergeObjects", new BsonArray { $"${field}", Literal(new BsonDocument(local.Select(pair => new BsonElement(pair.Key, pair.Value)))) });
 
 		public async Task StartAsync(CancellationToken cancellationToken)
 		{
 			_logger.LogInformation("CountryDbService running.");
 
-			await LoadCollectionFromCodeBase();
+			await LoadCollectionFromCodeBase(cancellationToken);
 		}
 
 		public Task StopAsync(CancellationToken stoppingToken)

@@ -1,5 +1,6 @@
 ﻿using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDbService;
@@ -30,6 +31,26 @@ namespace SMSwitch.IntegrationTests
 
 		private TestScope(int? sessionLimit) => _sessionLimit = sessionLimit;
 
+		private readonly List<string> _log = [];
+
+		/// <summary>Everything logged, exceptions included, as a real sink would write it.</summary>
+		public IReadOnlyList<string> Log { get { lock (_log) { return [.. _log]; } } }
+
+		private sealed class Capture(List<string> log) : ILoggerProvider, ILogger
+		{
+			public ILogger CreateLogger(string categoryName) => this;
+			public void Dispose() { }
+			public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+			public bool IsEnabled(LogLevel logLevel) => true;
+			public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+			{
+				lock (log)
+				{
+					log.Add($"{formatter(state, exception)}\n{exception}");
+				}
+			}
+		}
+
 		public static async Task<TestScope> CreateAsync(int? sessionLimit = null)
 		{
 			var scope = new TestScope(sessionLimit);
@@ -53,7 +74,7 @@ namespace SMSwitch.IntegrationTests
 			}).Build();
 
 			var services = new ServiceCollection();
-			services.AddLogging();
+			services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(new Capture(_log)));
 			services.AddSingleton<IConfiguration>(configuration);
 			services.AddMongoDbServices();
 			services.AddSMSwitchServices();

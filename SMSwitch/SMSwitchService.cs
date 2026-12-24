@@ -96,7 +96,7 @@ namespace SMSwitch
 
 				if (session is null)
 				{
-					_logger.LogWarning("Not sending an OTP to {PhoneNumber}: it has opened the maximum of {MaximumUnverifiedSessionsPerHour} sessions in an hour without verifying one", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, _smSwitchInitializer.SmsControls.MaximumUnverifiedSessionsPerHour);
+					_logger.LogWarning("Not sending an OTP to {PhoneNumber}: it has opened the maximum of {MaximumUnverifiedSessionsPerHour} sessions in an hour without verifying one", mobileWithCountryCode.ForLog(), _smSwitchInitializer.SmsControls.MaximumUnverifiedSessionsPerHour);
 					return new SMSwitchResponseSendOTP()
 					{
 						IsSent = false
@@ -105,7 +105,7 @@ namespace SMSwitch
 
 				if (SentWithin(session, resendCooldownPeriodInSeconds) is { } alreadySent)
 				{
-					_logger.LogInformation("OTP already sent to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, session.SessionId);
+					_logger.LogInformation("OTP already sent to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.ForLog(), session.SessionId);
 					return alreadySent;
 				}
 
@@ -152,12 +152,12 @@ namespace SMSwitch
 
 				if (responseSendOTP == null || !responseSendOTP.IsSent)
 				{
-					_logger.LogError("Unable to send OTP to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode?.CountryPhoneCodeAndPhoneNumber, session?.SessionId);
+					_logger.LogError("Unable to send OTP to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.ForLog(), session?.SessionId);
 				}
 			}
 			catch (Exception exception)
 			{
-				_logger.LogError(exception, "Unable to send OTP to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode?.CountryPhoneCodeAndPhoneNumber, session?.SessionId);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode), "Unable to send OTP to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.ForLog(), session?.SessionId);
 			}
 
 			return responseSendOTP ?? new SMSwitchResponseSendOTP() { IsSent = false };
@@ -184,7 +184,7 @@ namespace SMSwitch
 				var dedupeKey = SMSwitchDbService.DedupeKeyFor(mobileWithCountryCode, shortMessageServiceMessage);
 				if (await _smSwitchDbService.WasRecentlySent(dedupeKey, resendCooldownPeriodInSeconds, cancellationToken))
 				{
-					_logger.LogInformation("Message already sent to {PhoneNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+					_logger.LogInformation("Message already sent to {PhoneNumber}", mobileWithCountryCode.ForLog());
 					return true;
 				}
 
@@ -234,14 +234,14 @@ namespace SMSwitch
 
 				if (!isSent)
 				{
-					_logger.LogError("Unable to send SMS to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode?.CountryPhoneCodeAndPhoneNumber, session?.SessionId);
+					_logger.LogError("Unable to send SMS to {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.ForLog(), session?.SessionId);
 				}
 
 				return isSent;
 			}
 			catch (Exception exception)
 			{
-				_logger.LogError(exception, "Unable to send SMS to {PhoneNumber} with message: {shortMessageServiceMessage}", mobileWithCountryCode?.CountryPhoneCodeAndPhoneNumber, shortMessageServiceMessage);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode, shortMessageServiceMessage), "Unable to send SMS to {PhoneNumber}", mobileWithCountryCode.ForLog());
 				return false;
 			}
 		}
@@ -264,7 +264,7 @@ namespace SMSwitch
 
 				if (session is null)
 				{
-					_logger.LogInformation("Session not found: Unable to verify OTP for {PhoneNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+					_logger.LogInformation("Session not found: Unable to verify OTP for {PhoneNumber}", mobileWithCountryCode.ForLog());
 				}
 				else if (session.SmsProvidersQueue?.Any() ?? false)
 				{
@@ -272,7 +272,7 @@ namespace SMSwitch
 					// limit that none of them has been counted against yet.
 					if (await _smSwitchDbService.TryReserveVerificationAttempt(session.SessionId, cancellationToken) is not var (reservedSession, reservedAt))
 					{
-						_logger.LogInformation("No verification attempt left for {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, session.SessionId);
+						_logger.LogInformation("No verification attempt left for {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.ForLog(), session.SessionId);
 						return new SMSwitchResponseVerifyOTP()
 						{
 							Verified = false,
@@ -291,7 +291,7 @@ namespace SMSwitch
 						{
 							// The session expired or was verified by a concurrent request while this
 							// provider call was in flight, so this success cannot be honoured.
-							_logger.LogInformation("Verification succeeded too late to be accepted for {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, session.SessionId);
+							_logger.LogInformation("Verification succeeded too late to be accepted for {PhoneNumber} with SessionId: {SessionId}", mobileWithCountryCode.ForLog(), session.SessionId);
 							return new SMSwitchResponseVerifyOTP()
 							{
 								Verified = false,
@@ -319,7 +319,7 @@ namespace SMSwitch
 			{
 				// SendOTP and SendSMS both contain their failures; this method used to let a
 				// database error escape to the caller instead.
-				_logger.LogError(exception, "Unable to verify OTP for {PhoneNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode), "Unable to verify OTP for {PhoneNumber}", mobileWithCountryCode.ForLog());
 			}
 
 			return new SMSwitchResponseVerifyOTP()

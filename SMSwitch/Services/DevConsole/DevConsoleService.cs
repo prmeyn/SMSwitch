@@ -61,7 +61,7 @@ namespace SMSwitch.Services.DevConsole
 			}
 			catch (Exception exception)
 			{
-				_logger.LogError(exception, "Could not generate DevConsole OTP for +{MobileNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode), "Could not generate DevConsole OTP for +{MobileNumber}", mobileWithCountryCode.ForLog());
 				return new SMSwitchResponseSendOTP()
 				{
 					IsSent = false
@@ -99,7 +99,7 @@ namespace SMSwitch.Services.DevConsole
 			}
 			catch (Exception exception)
 			{
-				_logger.LogError(exception, "Could not verify DevConsole OTP for +{MobileNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode), "Could not verify DevConsole OTP for +{MobileNumber}", mobileWithCountryCode.ForLog());
 				return new SMSwitchResponseVerifyOTP()
 				{
 					Verified = false
@@ -111,7 +111,7 @@ namespace SMSwitch.Services.DevConsole
 		{
 			if (_hostEnvironment.IsProduction())
 			{
-				_logger.LogCritical("DevConsole provider must never be used in Production: refusing to {Operation} for +{MobileNumber}. Configure a real SMS provider.", operation, mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+				_logger.LogCritical("DevConsole provider must never be used in Production: refusing to {Operation} for +{MobileNumber}. Configure a real SMS provider.", operation, mobileWithCountryCode.ForLog());
 				return true;
 			}
 			return false;

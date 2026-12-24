@@ -27,7 +27,9 @@ Provider priority is an ordered list, and repeats are meaningful: `[ "Twilio", "
 
 Sessions are kept for `Controls:SessionRetentionDays` after they expire — **30 days** by default — and are then removed automatically by a MongoDB TTL index, so the audit trail stays available for recent activity without the collections growing without bound. The same setting governs the `PlivoSession` records. SMSwitch creates the indexes it needs at startup.
 
-Sessions hold the phone number, so set this to whatever your data-retention policy allows rather than leaving it to grow. `0` or less keeps everything indefinitely and removes the expiry index if one is already there. Note a TTL index gives time-based expiry, not erasure of one person's data on request.
+Sessions hold the phone number, so set this to whatever your data-retention policy allows rather than leaving it to grow. `0` or less keeps everything indefinitely and removes the expiry index if one is already there. Note a TTL index gives time-based expiry, not erasure of one person's data on request. The text of a plain SMS is not stored.
+
+Logs show a number as its country code and last two digits (`45***78`), also where a provider's error quotes it, and never the text of a message. Follow one request by its `SessionId`. The exception is the [`DevConsole`](#local-testing-without-real-sms) provider, whose purpose is to print both.
 
 ## Getting started
 
@@ -307,6 +309,11 @@ As a safety measure the `DevConsole` provider refuses to operate when the app ru
 
 - A phone number can now open at most 5 unverified OTP sessions an hour. Set
   `Controls:MaximumUnverifiedSessionsPerHour` to change it, or to `0` for the old behaviour.
+
+### From 10.6.0
+
+- Logs no longer contain full phone numbers or message text. Adjust anything that searches them by number.
+- The text of a plain SMS is no longer stored (`SMSwitchSendSMSSession.ShortMessageServiceMessage` is empty).
 
 ### Older versions
 

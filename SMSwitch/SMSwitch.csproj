@@ -12,6 +12,7 @@
     <!-- HasNotExpired and the session DB helpers are internal, and they are exactly the logic the
          tests need to pin down. -->
     <InternalsVisibleTo Include="SMSwitch.Tests" />
+    <InternalsVisibleTo Include="SMSwitch.IntegrationTests" />
   </ItemGroup>
 
   <ItemGroup>

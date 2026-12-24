@@ -51,7 +51,7 @@ namespace SMSwitch.Services.Plivo
 				bool isSent = false;
 				if (IsSuccessStatusCode(verifySessionResponse.StatusCode))
 				{
-					isSent = await _plivoDbService.KeepCheckingTheDatabaseIfSentEvery2seconds(verifySessionResponse.SessionUUID, expiry: DateTimeOffset.UtcNow.AddSeconds(deliveryConfirmationTimeoutInSeconds), cancellationToken);
+					isSent = await _plivoDbService.KeepCheckingTheDatabaseIfSentEvery2seconds(mobileWithCountryCode, verifySessionResponse.SessionUUID, expiry: DateTimeOffset.UtcNow.AddSeconds(deliveryConfirmationTimeoutInSeconds), cancellationToken);
 				}
 				return new SMSwitchResponseSendOTP()
 				{

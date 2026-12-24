@@ -96,7 +96,7 @@ namespace SMSwitch
 
 				if (session is null)
 				{
-					_logger.LogError("Unable to send OTP to {PhoneNumber} because no session was created!!", mobileWithCountryCode?.CountryPhoneCodeAndPhoneNumber);
+					_logger.LogWarning("Not sending an OTP to {PhoneNumber}: it has opened the maximum of {MaximumUnverifiedSessionsPerHour} sessions in an hour without verifying one", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, _smSwitchInitializer.SmsControls.MaximumUnverifiedSessionsPerHour);
 					return new SMSwitchResponseSendOTP()
 					{
 						IsSent = false

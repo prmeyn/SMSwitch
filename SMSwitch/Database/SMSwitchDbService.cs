@@ -104,12 +104,13 @@ namespace SMSwitch.Database
 		private FilterDefinition<SMSwitchSession> Filter(string sessionId) => Builders<SMSwitchSession>.Filter.Eq(t => t.SessionId, sessionId);
 		private FilterDefinition<SMSwitchSendSMSSession> FilterSendSMSSessionByDedupeKey(string dedupeKey) => Builders<SMSwitchSendSMSSession>.Filter.Eq(t => t.DedupeKey, dedupeKey);
 
-		internal Task<SMSwitchSession> GetOrCreateAndGetLatestSession(MobileNumber mobileWithCountryCode, CancellationToken cancellationToken = default)
+		internal Task<SMSwitchSession?> GetOrCreateAndGetLatestSession(MobileNumber mobileWithCountryCode, CancellationToken cancellationToken = default)
 		{
 			var key = mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber;
 			return _liveSessions.GetOrCreateAsync(
 				key,
 				getLive: () => GetLatestSession(mobileWithCountryCode, cancellationToken),
+				mayOpen: () => IsUnderSessionLimit(mobileWithCountryCode, cancellationToken),
 				create: () => new SMSwitchSession()
 				{
 					SessionId = Guid.NewGuid().ToString(),
@@ -119,6 +120,33 @@ namespace SMSwitch.Database
 					ExpiryTimeUTC = DateTimeOffset.UtcNow.AddSeconds(_smSwitchInitializer.SmsControls.SessionTimeoutInSeconds)
 				},
 				cancellationToken);
+		}
+
+		/// <summary>
+		/// Whether this number may open another session. The attempt limit is per session, so without
+		/// this a guesser asks for a new code and gets a fresh set of guesses, each one also costing a
+		/// message. Sessions whose code never went out are left out, so a provider outage does not lock
+		/// out everyone who retried during it.
+		/// </summary>
+		private async Task<bool> IsUnderSessionLimit(MobileNumber mobileWithCountryCode, CancellationToken cancellationToken)
+		{
+			var maximum = _smSwitchInitializer.SmsControls.MaximumUnverifiedSessionsPerHour;
+			if (maximum <= 0)
+			{
+				return true;
+			}
+
+			var filter = Builders<SMSwitchSession>.Filter;
+			var opened = await _smSwitchSessionCollection.CountDocumentsAsync(
+				Filter(mobileWithCountryCode)
+					& filter.Eq(t => t.SuccessfullyVerifiedTimestampUTC, null)
+					& filter.Gt(t => t.StartTimeUTC, DateTimeOffset.UtcNow.AddHours(-1))
+					& (filter.ElemMatch(t => t.SentAttempts, attempt => attempt.Response.IsSent)
+						| filter.SizeGt(t => t.FailedVerificationAttemptsDateTimeOffset, 0)),
+				new CountOptions { Limit = maximum },
+				cancellationToken);
+
+			return opened < maximum;
 		}
 
 		internal Task<SMSwitchSession?> TryClaimSend(SMSwitchSession session, SendClaim claim, CancellationToken cancellationToken = default) =>
@@ -212,15 +240,16 @@ namespace SMSwitch.Database
 				& Builders<SMSwitchSendSMSSession>.Filter.Gt(t => t.SuccessfullySentTimestampUTC, DateTimeOffset.UtcNow.AddSeconds(-cooldownInSeconds)))
 				.AnyAsync(cancellationToken);
 
-		internal Task<SMSwitchSendSMSSession> GetOrCreateAndGetLatestSendSMSSession(MobileNumber mobileWithCountryCode, string shortMessageServiceMessage, CancellationToken cancellationToken = default)
+		internal async Task<SMSwitchSendSMSSession> GetOrCreateAndGetLatestSendSMSSession(MobileNumber mobileWithCountryCode, string shortMessageServiceMessage, CancellationToken cancellationToken = default)
 		{
 			var dedupeKey = DedupeKeyFor(mobileWithCountryCode, shortMessageServiceMessage);
 
 			// Completed or expired sessions with the same dedupe key are left as they are, so re-sending
 			// the same text to the same number later starts a new session.
-			return _liveSendSmsSessions.GetOrCreateAsync(
+			var session = await _liveSendSmsSessions.GetOrCreateAsync(
 				dedupeKey,
 				getLive: () => GetLatestSendSMSSession(dedupeKey, cancellationToken),
+				mayOpen: () => Task.FromResult(true),
 				create: () => new SMSwitchSendSMSSession()
 				{
 					SessionId = Guid.NewGuid().ToString(),
@@ -232,6 +261,8 @@ namespace SMSwitch.Database
 					ExpiryTimeUTC = DateTimeOffset.UtcNow.AddSeconds(_smSwitchInitializer.SmsControls.SessionTimeoutInSeconds)
 				},
 				cancellationToken);
+
+			return session!;
 		}
 
 		internal Task<SMSwitchSendSMSSession?> TryClaimSend(SMSwitchSendSMSSession session, SendClaim claim, CancellationToken cancellationToken = default) =>

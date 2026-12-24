@@ -50,7 +50,8 @@ namespace SMSwitch.Database
 					new CreateIndexOptions { Unique = true, Sparse = true }),
 				cancellationToken: cancellationToken);
 
-		internal async Task<TSession> GetOrCreateAsync(string key, Func<Task<TSession?>> getLive, Func<TSession> create, CancellationToken cancellationToken)
+		/// <summary>The live session for the key, a new one, or null when <paramref name="mayOpen"/> refuses a new one.</summary>
+		internal async Task<TSession?> GetOrCreateAsync(string key, Func<Task<TSession?>> getLive, Func<Task<bool>> mayOpen, Func<TSession> create, CancellationToken cancellationToken)
 		{
 			for (var attempt = 0; attempt < 20; attempt++)
 			{
@@ -60,6 +61,11 @@ namespace SMSwitch.Database
 				}
 
 				await ReleaseUnusableAsync(key, cancellationToken);
+
+				if (!await mayOpen())
+				{
+					return default;
+				}
 
 				var session = create();
 				try

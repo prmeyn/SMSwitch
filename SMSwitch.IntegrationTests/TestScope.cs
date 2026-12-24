@@ -26,11 +26,13 @@ namespace SMSwitch.IntegrationTests
 
 		public static MobileNumber Number => new() { CountryIsoCodeString = "DK", CountryPhoneCode = "+45", PhoneNumber = "12345678" };
 
-		private TestScope() { }
+		private readonly int? _sessionLimit;
 
-		public static async Task<TestScope> CreateAsync()
+		private TestScope(int? sessionLimit) => _sessionLimit = sessionLimit;
+
+		public static async Task<TestScope> CreateAsync(int? sessionLimit = null)
 		{
-			var scope = new TestScope();
+			var scope = new TestScope(sessionLimit);
 			await scope.NewServer().GetRequiredService<SMSwitchDbService>().StartAsync(TestContext.Current.CancellationToken);
 			return scope;
 		}
@@ -44,6 +46,7 @@ namespace SMSwitch.IntegrationTests
 				["SMSwitchSettings:SupportedCountriesIsoCodes:0"] = "DK",
 				["SMSwitchSettings:Controls:MaximumFailedAttemptsToVerify"] = "3",
 				["SMSwitchSettings:Controls:MaxRoundRobinAttempts"] = "2",
+				["SMSwitchSettings:Controls:MaximumUnverifiedSessionsPerHour"] = _sessionLimit?.ToString(),
 				["SMSwitchSettings:Controls:PriorityBasedOnCountryPhoneCode:45:0"] = "Twilio",
 				["SMSwitchSettings:Controls:PriorityBasedOnCountryPhoneCode:45:1"] = "Plivo",
 				["SMSwitchSettings:Controls:FallBackPriority:0"] = "Twilio",

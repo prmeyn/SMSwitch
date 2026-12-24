@@ -12,6 +12,12 @@
 		/// </summary>
 		public int SessionRetentionDays { get; init; }
 
+		/// <summary>
+		/// How many OTP sessions one phone number may open in an hour without verifying any of them.
+		/// Counts only sessions whose code went out or was guessed at. Zero or less turns it off.
+		/// </summary>
+		public int MaximumUnverifiedSessionsPerHour { get; init; }
+
 		// Lists, not sets: these are ordered priorities. HashSet has no ordering contract, and it
 		// silently collapsed a deliberate repeat such as [ "Twilio", "Plivo", "Twilio" ].
 		public required Dictionary<string, List<SmsProvider>> PriorityBasedOnCountryPhoneCode { get; set; }

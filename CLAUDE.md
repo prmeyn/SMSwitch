@@ -75,6 +75,8 @@ These are all non-obvious and have caused real bugs:
 - **Sessions per number are limited too** (`SMSwitchDbService.IsUnderSessionLimit`), because the attempt
   limit is per session and a new session means new guesses. It counts only sessions whose code went out
   or was guessed at, so a provider outage locks nobody out.
+- **Log a number only through `ForLog()`** (`Common/LogPrivacy.cs`), and exceptions and provider texts through
+  its overloads: providers and duplicate key errors quote the number back.
 - **`_id` cannot be updated.** `SMSwitchSendSMSSession` has a surrogate `Guid` `_id` with the
   recipient-and-message hash in an indexed `DedupeKey` field, because keying the document by that
   hash made a repeated message permanently undeliverable.

@@ -256,7 +256,7 @@ namespace SMSwitch.Database
 					LiveClaimKey = dedupeKey,
 					DedupeKey = dedupeKey,
 					CountryPhoneCodeAndPhoneNumber = mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber,
-					ShortMessageServiceMessage = shortMessageServiceMessage,
+					ShortMessageServiceMessage = string.Empty,
 					StartTimeUTC = DateTimeOffset.UtcNow,
 					ExpiryTimeUTC = DateTimeOffset.UtcNow.AddSeconds(_smSwitchInitializer.SmsControls.SessionTimeoutInSeconds)
 				},

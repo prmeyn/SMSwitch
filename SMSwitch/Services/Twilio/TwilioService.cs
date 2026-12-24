@@ -97,7 +97,7 @@ namespace SMSwitch.Services.Twilio
 			}
 			catch (Exception exception)
 			{
-				_logger.LogError(exception, "Could not send OTP to +{MobileNumber} in {locale}", mobileWithCountryCode?.CountryPhoneCodeAndPhoneNumber, locale);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode), "Could not send OTP to +{MobileNumber} in {locale}", mobileWithCountryCode.ForLog(), locale);
 				return new SMSwitchResponseSendOTP()
 				{
 					IsSent = false
@@ -133,13 +133,13 @@ namespace SMSwitch.Services.Twilio
 				}
 				else
 				{
-					_logger.LogWarning("Failed to send SMS to +{MobileNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+					_logger.LogWarning("Failed to send SMS to +{MobileNumber}", mobileWithCountryCode.ForLog());
 					return false;
 				}
 			}
 			catch (Exception exception)
 			{
-				_logger.LogError(exception, "Error occurred while sending SMS to +{MobileNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode, shortMessageServiceMessage), "Error occurred while sending SMS to +{MobileNumber}", mobileWithCountryCode.ForLog());
 				return false;
 			}
 		}
@@ -185,12 +185,12 @@ namespace SMSwitch.Services.Twilio
 
 				if (!verified)
 				{
-					_logger.LogInformation("Verification Status: {Status} for +{MobileNumber}", verification?.Status, mobileWithCountryCode?.CountryPhoneCodeAndPhoneNumber);
+					_logger.LogInformation("Verification Status: {Status} for +{MobileNumber}", verification?.Status, mobileWithCountryCode.ForLog());
 				}
 			}
 			catch (Exception exception)
 			{
-				_logger.LogError(exception, "Could not verify OTP for +{MobileNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode), "Could not verify OTP for +{MobileNumber}", mobileWithCountryCode.ForLog());
 				return new SMSwitchResponseVerifyOTP()
 				{
 					Verified = verified,

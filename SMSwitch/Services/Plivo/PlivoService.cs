@@ -61,7 +61,7 @@ namespace SMSwitch.Services.Plivo
 			}
 			catch (Exception exception)
 			{
-				_logger.LogError(exception, "Could not send OTP to +{MobileNumber} in {preferredLocale}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, preferredLocale);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode), "Could not send OTP to +{MobileNumber} in {preferredLocale}", mobileWithCountryCode.ForLog(), preferredLocale);
 				return new SMSwitchResponseSendOTP()
 				{
 					IsSent = false
@@ -96,13 +96,13 @@ namespace SMSwitch.Services.Plivo
 				}
 
 				_logger.LogWarning("Failed to send SMS to {ToNumber}. Response: {Response}",
-					mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, response);
+					mobileWithCountryCode.ForLog(), response?.ToString().ForLog(mobileWithCountryCode, shortMessageServiceMessage));
 				return false;
 			}
 			catch (Exception ex)
 			{
-				_logger.LogError(ex, "Error occurred while sending SMS to {PhoneNumber}",
-					mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+				_logger.LogError(ex.ForLog(mobileWithCountryCode, shortMessageServiceMessage), "Error occurred while sending SMS to {PhoneNumber}",
+					mobileWithCountryCode.ForLog());
 				return false;
 			}
 		}
@@ -148,7 +148,7 @@ namespace SMSwitch.Services.Plivo
 				var sessionUuid = await _plivoDbService.GetLatestSessionUUID(mobileWithCountryCode, cancellationToken);
 				if (string.IsNullOrWhiteSpace(sessionUuid))
 				{
-					_logger.LogInformation("No Plivo session found for +{MobileNumber}, unable to verify OTP", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+					_logger.LogInformation("No Plivo session found for +{MobileNumber}, unable to verify OTP", mobileWithCountryCode.ForLog());
 					return new SMSwitchResponseVerifyOTP()
 					{
 						Verified = false
@@ -167,11 +167,11 @@ namespace SMSwitch.Services.Plivo
 						Verified = true
 					};
 				}
-				_logger.LogInformation("Plivo rejected the OTP for +{MobileNumber}: status {StatusCode} {Message}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, response?.StatusCode, response?.Message);
+				_logger.LogInformation("Plivo rejected the OTP for +{MobileNumber}: status {StatusCode} {Message}", mobileWithCountryCode.ForLog(), response?.StatusCode, response?.Message.ForLog(mobileWithCountryCode));
 			}
 			catch (Exception exception)
 			{
-				_logger.LogError(exception, "Could not verify OTP for +{MobileNumber}", mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber);
+				_logger.LogError(exception.ForLog(mobileWithCountryCode), "Could not verify OTP for +{MobileNumber}", mobileWithCountryCode.ForLog());
 			}
 			return new SMSwitchResponseVerifyOTP()
 			{

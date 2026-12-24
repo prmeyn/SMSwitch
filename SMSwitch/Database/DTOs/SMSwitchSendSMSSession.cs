@@ -14,6 +14,12 @@ namespace SMSwitch.Database.DTOs
 		/// </summary>
 		public required string DedupeKey { get; init; }
 		public required string CountryPhoneCodeAndPhoneNumber { get; init; }
+		/// <summary>
+		/// The text, on sessions written by 10.6.0 and earlier; empty since. What it said is not needed to
+		/// recognise a repeat (<see cref="DedupeKey"/>), and it stayed readable for the whole retention.
+		/// </summary>
+		[BsonDefaultValue("")]
+		[BsonIgnoreIfDefault]
 		public required string ShortMessageServiceMessage { get; init; }
 		public required DateTimeOffset StartTimeUTC { get; init; }
 		public required DateTimeOffset ExpiryTimeUTC { get; init; }

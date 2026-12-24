@@ -16,6 +16,7 @@ namespace SMSwitch.Services.Plivo.Database
 		private IWebHostEnvironment _hostingEnvironment;
 		private readonly SMSwitchInitializer _smSwitchInitializer;
 		private readonly ILogger<PlivoDbService> _logger;
+		private static readonly TimeSpan _sessionWait = TimeSpan.FromSeconds(3);
 
 		public PlivoDbService(
 			MongoService mongoService,
@@ -63,7 +64,15 @@ namespace SMSwitch.Services.Plivo.Database
 			// replacing it: notifications for the same session can arrive concurrently, and a
 			// read-modify-write drops all but the last of them.
 			var update = Builders<PlivoSession>.Update.Push(t => t.Notifications, plivoNotification);
-			await _plivoSessionCollection.UpdateOneAsync(filter, update, cancellationToken: cancellationToken);
+
+			// Plivo can report before SetLatestSessionUUID has saved the session it belongs to, and is
+			// answered "OK", so the report would not come again. Give the session a moment to appear.
+			var deadline = DateTimeOffset.UtcNow.Add(_sessionWait);
+			while ((await _plivoSessionCollection.UpdateOneAsync(filter, update, cancellationToken: cancellationToken)).MatchedCount == 0
+				&& DateTimeOffset.UtcNow < deadline)
+			{
+				await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
+			}
 		}
 
 		private FilterDefinition<PlivoSession> getFilter(string mobileNumberCountryPhoneCodeAndPhoneNumber, string sessionUUID)
@@ -95,13 +104,14 @@ namespace SMSwitch.Services.Plivo.Database
 			await _plivoSessionCollection.DeleteManyAsync(filter, cancellationToken);
 		}
 
-		internal async Task<bool> KeepCheckingTheDatabaseIfSentEvery2seconds(string sessionUUID, DateTimeOffset expiry, CancellationToken cancellationToken = default)
+		internal async Task<bool> KeepCheckingTheDatabaseIfSentEvery2seconds(MobileNumber mobileWithCountryCode, string sessionUUID, DateTimeOffset expiry, CancellationToken cancellationToken = default)
 		{
 			if (!_hostingEnvironment.IsProduction())
 			{
 				return true;
 			}
-			var filter = getFilter(sessionUUID);
+			// By number too, which is the _id: on the UUID alone every look read the whole collection.
+			var filter = getFilter(mobileWithCountryCode.CountryPhoneCodeAndPhoneNumber, sessionUUID);
 			var sessionInDb = await _plivoSessionCollection.Find(filter).FirstOrDefaultAsync(cancellationToken);
 			if (sessionInDb is not null)
 			{
@@ -116,7 +126,7 @@ namespace SMSwitch.Services.Plivo.Database
 				else
 				{
 					await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
-					return await KeepCheckingTheDatabaseIfSentEvery2seconds(sessionUUID, expiry, cancellationToken);
+					return await KeepCheckingTheDatabaseIfSentEvery2seconds(mobileWithCountryCode, sessionUUID, expiry, cancellationToken);
 				}
 			}
 			return false;

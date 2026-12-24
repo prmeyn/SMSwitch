@@ -60,7 +60,8 @@ These are all non-obvious and have caused real bugs:
 
 - **`DateTimeOffset` is stored as a document** `{ DateTime, Ticks, Offset }`, not a BSON date. Range
   filters and sorts work only because MongoDB compares subfields in order and `DateTime` is first. A
-  TTL index must therefore target `ExpiryTimeUTC.DateTime`, not `ExpiryTimeUTC`.
+  TTL index must therefore target `ExpiryTimeUTC.DateTime`, not `ExpiryTimeUTC`. The fields with a TTL index
+  pin that format with `[BsonRepresentation(BsonType.Document)]`, because a host can change the default.
 - **`SmsProvider` values are persisted by number** inside `SmsProvidersQueue`. Append new members;
   renumbering or inserting reinterprets every session already in the database.
 - **Mutate server-side, never read-modify-write.** `FailedVerificationAttemptsDateTimeOffset` is a

@@ -1,4 +1,5 @@
-﻿using MongoDB.Bson.Serialization.Attributes;
+﻿using MongoDB.Bson;
+using MongoDB.Bson.Serialization.Attributes;
 using SMSwitch.Common;
 
 namespace SMSwitch.Database.DTOs
@@ -22,6 +23,11 @@ namespace SMSwitch.Database.DTOs
 		[BsonIgnoreIfDefault]
 		public required string ShortMessageServiceMessage { get; init; }
 		public required DateTimeOffset StartTimeUTC { get; init; }
+		/// <summary>
+		/// Stored as a document with a date inside, which the TTL index and queries address. Pinned, so an
+		/// application changing the driver's default format does not silently stop expiry.
+		/// </summary>
+		[BsonRepresentation(BsonType.Document)]
 		public required DateTimeOffset ExpiryTimeUTC { get; init; }
 		public Queue<SmsProvider>? SmsProvidersQueue { get; set; }
 		public List<AttemptDetailsSendSMS> SentAttempts { get; init; } = [];
